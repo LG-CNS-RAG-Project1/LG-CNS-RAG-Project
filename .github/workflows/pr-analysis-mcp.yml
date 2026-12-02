@@ -1,0 +1,154 @@
+name: PR Analysis MCP Pilot
+
+# 신뢰한 develop 코드만 실행한다. 기존 PR Analysis와 실행·자격증명·기록 영역이 분리된다.
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, converted_to_draft, synchronize, closed, labeled]
+    branches: [develop]
+  workflow_dispatch:
+    inputs:
+      task:
+        type: choice
+        options: [inspect, smoke, analyze]
+        default: inspect
+        description: inspect=도구·격리 확인, smoke=시험 영역 검증, analyze=라벨 PR 독립 분석
+      pr_number:
+        type: number
+        required: false
+        description: 분석할 mcp-pilot PR 번호
+      force:
+        type: boolean
+        default: false
+        description: 같은 SHA의 분석을 다시 실행
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  actions: read
+
+concurrency:
+  group: pr-analysis-mcp
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  pilot:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop') ||
+      (github.event_name == 'pull_request_target' && vars.NOTION_MCP_ENABLED == 'true' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.user.login != 'dependabot[bot]' &&
+       contains(github.event.pull_request.labels.*.name, 'mcp-pilot') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'mcp-pilot') &&
+       (github.event.pull_request.draft != true || github.event.action == 'closed' || github.event.action == 'converted_to_draft'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      actions: read
+      id-token: write
+    environment:
+      name: pr-analysis-mcp
+      deployment: false
+    env:
+      MCP_TASK: ${{ inputs.task || 'analyze' }}
+      NOTION_MCP_ENABLED: ${{ vars.NOTION_MCP_ENABLED }}
+      NOTION_MCP_LLM_ENABLED: ${{ vars.NOTION_MCP_LLM_ENABLED }}
+      NOTION_MCP_WORKSPACE_ID: ${{ vars.NOTION_MCP_WORKSPACE_ID }}
+      NOTION_MCP_ROOT_PAGE_ID: ${{ vars.NOTION_MCP_ROOT_PAGE_ID }}
+      NOTION_MCP_PR_DATABASE_ID: ${{ vars.NOTION_MCP_PR_DATABASE_ID }}
+      NOTION_MCP_CARD_DATABASE_ID: ${{ vars.NOTION_MCP_CARD_DATABASE_ID }}
+      NOTION_MCP_MEMORY_PAGE_ID: ${{ vars.NOTION_MCP_MEMORY_PAGE_ID }}
+      NOTION_MCP_STATE_DATABASE_ID: ${{ vars.NOTION_MCP_STATE_DATABASE_ID }}
+      NOTION_MCP_SANDBOX_PAGE_ID: ${{ vars.NOTION_MCP_SANDBOX_PAGE_ID }}
+      NOTION_MCP_SMOKE_PR_DATABASE_ID: ${{ vars.NOTION_MCP_SMOKE_PR_DATABASE_ID }}
+      NOTION_MCP_SMOKE_CARD_DATABASE_ID: ${{ vars.NOTION_MCP_SMOKE_CARD_DATABASE_ID }}
+      NOTION_MCP_SMOKE_MEMORY_PAGE_ID: ${{ vars.NOTION_MCP_SMOKE_MEMORY_PAGE_ID }}
+      NOTION_MCP_SMOKE_STATE_DATABASE_ID: ${{ vars.NOTION_MCP_SMOKE_STATE_DATABASE_ID }}
+      NOTION_MCP_SECRET_RESOURCE: ${{ vars.NOTION_MCP_SECRET_RESOURCE }}
+      NOTION_MCP_CONTRACT_SHA256: ${{ vars.NOTION_MCP_CONTRACT_SHA256 }}
+      NOTION_MCP_VERIFIED_CONTRACT_SHA256: ${{ vars.NOTION_MCP_VERIFIED_CONTRACT_SHA256 }}
+      NOTION_DASHBOARD_PAGE_ID: ${{ vars.NOTION_DASHBOARD_PAGE_ID }}
+      NOTION_PR_DATABASE_ID: ${{ vars.NOTION_PR_DATABASE_ID }}
+      NOTION_CARD_DATABASE_ID: ${{ vars.NOTION_CARD_DATABASE_ID }}
+      NOTION_MEMORY_PAGE_ID: ${{ vars.NOTION_MEMORY_PAGE_ID }}
+      NOTION_SANDBOX_PAGE_ID: ${{ vars.NOTION_SANDBOX_PAGE_ID }}
+      REVIEW_PROVIDER: ${{ vars.REVIEW_PROVIDER }}
+      REVIEW_MODEL: ${{ vars.REVIEW_MODEL }}
+      REVIEW_EFFORT_FULL: ${{ vars.REVIEW_EFFORT_FULL }}
+      REVIEW_EFFORT_INCREMENTAL: ${{ vars.REVIEW_EFFORT_INCREMENTAL }}
+      REVIEW_MAX_OUTPUT_TOKENS_FULL: ${{ vars.REVIEW_MAX_OUTPUT_TOKENS_FULL }}
+      REVIEW_MAX_OUTPUT_TOKENS_INCREMENTAL: ${{ vars.REVIEW_MAX_OUTPUT_TOKENS_INCREMENTAL }}
+      REVIEW_INPUT_BUDGET_BYTES: ${{ vars.REVIEW_INPUT_BUDGET_BYTES }}
+      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+      FORCE: ${{ inputs.force && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: develop
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Authenticate isolated Google identity
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.NOTION_MCP_WIF_PROVIDER }}
+          service_account: ${{ vars.NOTION_MCP_SERVICE_ACCOUNT }}
+          create_credentials_file: true
+      - uses: google-github-actions/setup-gcloud@v3
+
+      - name: Prepare isolated Codex model
+        if: env.MCP_TASK == 'analyze' && vars.NOTION_MCP_ENABLED == 'true' && vars.NOTION_MCP_LLM_ENABLED == 'true' && vars.REVIEW_PROVIDER != 'openai' && github.event.action != 'closed' && github.event.action != 'converted_to_draft'
+        env:
+          CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
+          GH_TOKEN: ${{ secrets.CODEX_AUTH_WRITE_TOKEN }}
+        run: |
+          set -eu
+          npm install -g @openai/codex@0.160.1
+          node scripts/review/codex_policy.mjs
+          gh api "repos/$GITHUB_REPOSITORY/environments/pr-analysis-mcp/secrets/public-key" >/dev/null
+          umask 077
+          mkdir -p "$RUNNER_TEMP/mcp-codex-home"
+          printf '%s' "$CODEX_AUTH_JSON" > "$RUNNER_TEMP/mcp-codex-home/auth.json"
+          node scripts/review/mask_codex_auth.mjs "$RUNNER_TEMP/mcp-codex-home/auth.json" validate
+          sha256sum "$RUNNER_TEMP/mcp-codex-home/auth.json" | cut -d' ' -f1 > "$RUNNER_TEMP/mcp-codex-auth.sha256"
+          echo "CODEX_HOME=$RUNNER_TEMP/mcp-codex-home" >> "$GITHUB_ENV"
+
+      - name: Run independent MCP pipeline
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI_API_KEY: ${{ env.MCP_TASK == 'analyze' && vars.REVIEW_PROVIDER == 'openai' && vars.NOTION_MCP_LLM_ENABLED == 'true' && github.event.action != 'closed' && github.event.action != 'converted_to_draft' && secrets.OPENAI_API_KEY || '' }}
+        run: node scripts/review_mcp/run.mjs
+
+      - name: Persist isolated Codex refresh
+        if: always() && env.CODEX_HOME != ''
+        env:
+          GH_TOKEN: ${{ secrets.CODEX_AUTH_WRITE_TOKEN }}
+        run: |
+          set -eu
+          F="$CODEX_HOME/auth.json"
+          node scripts/review/mask_codex_auth.mjs "$F" validate
+          if [ "$(sha256sum "$F" | cut -d' ' -f1)" != "$(cat "$RUNNER_TEMP/mcp-codex-auth.sha256")" ]; then
+            gh secret set CODEX_AUTH_JSON --env pr-analysis-mcp --repo "$GITHUB_REPOSITORY" < "$F" >/dev/null
+          fi
+
+      - name: Upload aggregate comparison evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: notion-mcp-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            reports/mcp/comparison.json
+            reports/mcp/smoke.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Remove isolated model credentials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/mcp-codex-home" "$RUNNER_TEMP/mcp-codex-auth.sha256"

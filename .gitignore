@@ -19,6 +19,7 @@ venv.bak/
 !.env.example
 !.env.sample
 .envrc
+gha-creds-*.json
 *.pem
 *.key
 .pypirc

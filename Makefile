@@ -40,6 +40,13 @@ precommit: ## 모든 파일에 pre-commit 검사 실행
 script-test: ## GitHub·Notion 자동화 스크립트 테스트 (Node.js 필요)
 	node --test "scripts/**/*.test.mjs"
 
+.PHONY: review-mcp-demo review-mcp-test
+review-mcp-demo: ## 외부 호출 없이 로컬 커밋으로 REST/MCP 독립 비교 결과 생성
+	node scripts/review_mcp/demo.mjs
+
+review-mcp-test: ## MCP 인증·격리·중복 방지·복구 오프라인 검증
+	node --test scripts/review_mcp/*.test.mjs
+
 review-preview: ## PR 분석 미리보기, Notion에 쓰지 않음 (예: make review-preview PR=26 [LLM=true], LLM은 ~/.codex의 ChatGPT 로그인 사용)
 	@test -n "$(PR)" || (echo "PR 번호를 지정하세요. 예: make review-preview PR=26" && exit 1)
 	DRY_RUN=1 PR_NUMBER=$(PR) CI_WAIT_SECONDS=0 REVIEW_LLM_ENABLED=$(or $(LLM),false) CODEX_HOME="$(or $(CODEX_HOME),$(HOME)/.codex)" \
