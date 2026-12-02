@@ -348,6 +348,8 @@ make review-mcp-test             # 인증·격리·저장·장애 복구 테스�
 
 데모는 프로젝트의 PR 분석·렌더링 코드를 그대로 사용하고 GitHub 이벤트와 Notion 서버만 모의 처리한다. `reports/mcp-demo/report.md`에 동일 보고서 생성, 10회 갱신 후 페이지·그림·메모 보존과 응답 유실 복구 결과를 저장한다. 실제 Notion 접속이나 AI 분석 품질을 입증하는 결과는 아니다. 설정과 운영 준비 절차는 [MCP 비교 파이프라인 안내](docs/notion-mcp-pipeline.md)를 참고한다.
 
+실제 연결의 읽기·쓰기는 `node scripts/review_mcp/verify_connection.mjs <프로젝트_페이지_ID>`로 검증한다. 브라우저에서 OAuth를 승인하면 프로젝트 페이지를 읽고 같은 워크스페이스에 별도의 비공개 시험 페이지를 만든다. 결과는 `reports/mcp/connection.json`에 저장한다.
+
 ## 구현 방향
 
 - 프로젝트 목표·세부 단계·이번 시기 우선순위·범위의 기준은 [docs/review-baseline.md](docs/review-baseline.md)이며, PR 자동 분석도 이 문서로 목표 연결을 판단한다.

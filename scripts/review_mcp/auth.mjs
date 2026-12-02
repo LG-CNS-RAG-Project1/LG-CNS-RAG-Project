@@ -12,7 +12,7 @@ export async function jsonRequest(url, options = {}, fetchImpl = fetch) {
   try { return await response.json(); } catch { throw new McpError("auth_invalid_json"); }
 }
 export async function discoverOAuth(fetchImpl = fetch) {
-  const resource = await jsonRequest(`${ORIGIN}/.well-known/oauth-protected-resource`, {}, fetchImpl);
+  const resource = await jsonRequest(`${ORIGIN}/.well-known/oauth-protected-resource/mcp`, {}, fetchImpl);
   requireThat(resource.resource === MCP_URL && resource.authorization_servers?.includes(ORIGIN), "oauth_resource_mismatch");
   const metadata = await jsonRequest(`${ORIGIN}/.well-known/oauth-authorization-server`, {}, fetchImpl);
   requireThat(metadata.issuer === ORIGIN && metadata.code_challenge_methods_supported?.includes("S256"), "oauth_issuer_mismatch");

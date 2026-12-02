@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createMcpClient, readRpc } from './client.mjs';
 import { createSecretStore, createTokenProvider, tokenRecord, discoverOAuth } from './auth.mjs';
 import { callbackCode } from './login.mjs';
+import { verifyConnection } from './verify_connection.mjs';
 import { configuration, digest, McpError, MCP_URL } from './core.mjs';
 import { createMcpStore, verifyIsolation } from './store.mjs';
 import { blocksMarkdown, decodeState, encodeState, section } from './markdown.mjs';
@@ -147,7 +148,18 @@ test('OAuth callback은 state·만료·issuer·호스트를 검증한다', () =>
 test('OAuth 갱신은 한 번만 수행하고 저장 실패 뒤 새 토큰을 사용하지 않는다', async () => {
   let locked = 0, committed = null, loaded = { meta: { etag: 'v1' }, value: { client_id: 'c', refresh_token: 'old', expires_at: 0 } };
   const store = { load: async () => loaded, lock: async () => { locked++; return {}; }, commit: async (_, value) => { committed = value; loaded = { meta: {}, value }; } };
-  const fetchImpl = async (url) => url.includes('oauth-protected') ? json({ resource: MCP_URL, authorization_servers: ['https://mcp.notion.com'] }) : url.includes('oauth-authorization') ? json({ issuer: 'https://mcp.notion.com', code_challenge_methods_supported: ['S256'], token_endpoint: 'https://mcp.notion.com/token', authorization_endpoint: 'https://mcp.notion.com/authorize', registration_endpoint: 'https://mcp.notion.com/register' }) : json({ access_token: 'new-access', refresh_token: 'new-refresh', token_type: 'Bearer', expires_in: 3600 });
+  const fetchImpl = async (url) => {
+    if (url.includes('oauth-protected')) {
+      assert.equal(url, 'https://mcp.notion.com/.well-known/oauth-protected-resource/mcp');
+      return json({ resource: MCP_URL, authorization_servers: ['https://mcp.notion.com'] });
+    }
+    if (url.includes('oauth-authorization')) {
+      return json({ issuer: 'https://mcp.notion.com', code_challenge_methods_supported: ['S256'],
+        token_endpoint: 'https://mcp.notion.com/token', authorization_endpoint: 'https://mcp.notion.com/authorize',
+        registration_endpoint: 'https://mcp.notion.com/register' });
+    }
+    return json({ access_token: 'new-access', refresh_token: 'new-refresh', token_type: 'Bearer', expires_in: 3600 });
+  };
   const provider = createTokenProvider({ store, fetchImpl, now: () => 1000 });
   assert.deepEqual(await Promise.all([provider.accessToken(), provider.accessToken()]), ['new-access', 'new-access']);
   assert.equal(locked, 1); assert.equal(committed.refresh_token, 'new-refresh');
@@ -156,6 +168,40 @@ test('OAuth 갱신은 한 번만 수행하고 저장 실패 뒤 새 토큰을 �
   await assert.rejects(provider.accessToken(), /persist_failed/);
   assert.throws(() => tokenRecord({ access_token: 'x', token_type: 'Bearer' }), /invalid_tokens/);
   await assert.rejects(discoverOAuth(async () => json({ resource: 'https://evil.test', authorization_servers: [] })), /resource_mismatch/);
+});
+
+test('실서버 검증 진입점은 프로젝트를 읽고 새 비공개 페이지만 수정한 뒤 재조회한다', async () => {
+  const projectId = 'a'.repeat(32), testId = 'b'.repeat(32), workspaceId = 'c'.repeat(32);
+  let content, writeEnabled = true;
+  const client = {
+    discover: async () => ({ hash: 'test-contract' }),
+    metrics: { requests: 6 },
+    async call(name, args) {
+      switch (name) {
+        case 'notion-get-self': return { workspace: { id: workspaceId } };
+        case 'notion-fetch':
+          if (args.id === projectId) return { url: `https://www.notion.so/IdeaLens-${projectId}`, text: 'IdeaLens' };
+          assert.equal(args.id, testId);
+          return { text: content };
+        case 'notion-create-pages':
+          assert.ok(writeEnabled);
+          assert.equal(args.parent, undefined);
+          content = args.pages[0].content;
+          return { pages: [{ id: testId }] };
+        case 'notion-update-page':
+          assert.equal(args.page_id, testId);
+          assert.equal(args.content_updates[0].old_str, content);
+          content = args.content_updates[0].new_str;
+          return {};
+        default: assert.fail(name);
+      }
+    },
+  };
+  const result = await verifyConnection(client, projectId, workspaceId);
+  assert.equal(result.test_page_url, `https://www.notion.so/${testId}`);
+  assert.ok(result.passed);
+  writeEnabled = false;
+  await assert.rejects(verifyConnection(client, projectId, projectId), /oauth_workspace_mismatch/);
 });
 
 test('Secret Manager는 ETag 잠금 뒤 새 버전을 만들고 별칭을 조건부 갱신한다', async () => {
