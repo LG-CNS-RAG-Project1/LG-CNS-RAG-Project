@@ -1,12 +1,12 @@
 # Streamlit Community Cloud 전용 실행 의존성. SCC는 진입점(frontend/app.py) 폴더의 이 파일을 루트 requirements.txt보다 먼저 쓴다.
 # 공용 Chroma에 HTTP로만 접속하므로 chromadb 대신 thin client(chromadb-client)를 쓴다. 버전은 루트 파일과 같게 유지한다.
-python-dotenv==1.2.4
+python-dotenv==1.2.5
 requests==2.34.2
-pydantic==2.14.2
-streamlit==1.66.1
-PyYAML==6.0.3
+pydantic==2.14.4
+streamlit==1.69.0
+PyYAML==6.0.5
 chromadb-client==1.5.9
-openai==3.41.0
-reportlab==5.1.0
-kiwipiepy==0.24.1
+openai==3.76.1
+reportlab==5.2.0
+kiwipiepy==0.26.0
 networkx==3.7
